@@ -5,6 +5,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
 
   # Playwright and friends, in tests/.
   - package-ecosystem: npm
@@ -20,3 +23,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]
