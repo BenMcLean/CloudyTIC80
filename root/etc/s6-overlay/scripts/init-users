@@ -1,0 +1,114 @@
+#!/usr/bin/with-contenv bash
+set -e
+
+# TEMPORARY - REMOVE THIS WHOLE BLOCK (and py3-yaml in the Dockerfile) after a few releases.
+# Its only purpose is migrating from the hacdias/webdav versions, which kept the users in
+# /config/webdav-config.yml: convert them once into users.toml. The old file is left where it
+# is, and ignored from then on.
+if [[ ! -f /config/users.toml && -f /config/webdav-config.yml ]]; then
+python3 - <<'PYEOF'
+import json
+import os
+import re
+import sys
+import tomllib
+
+import yaml
+
+try:
+    with open('/config/webdav-config.yml') as f:
+        old = yaml.safe_load(f) or {}
+except yaml.YAMLError as e:
+    sys.exit('\nCloudyTIC80 cannot start: /config/webdav-config.yml could not be read to '
+             'convert it to users.toml (%s). Fix it, or create /config/users.toml by hand.\n' % e)
+
+users = old.get('users') if isinstance(old, dict) else None
+if not isinstance(users, list) or not users:
+    sys.exit(0)   # the old file never had users in it: nothing to convert, start afresh
+
+def q(text):
+    # A TOML basic string: JSON's escapes are the same ones, except raw DEL.
+    return json.dumps(str(text), ensure_ascii=False).replace('\x7f', '\\u007f')
+
+blocks = []
+moved = []
+for user in users:
+    name, password = str(user['username']), str(user['password'])
+    blocks.append('[[users]]\nusername = %s\npassword = %s\n' % (q(name), q(password)))
+    directory = str(user.get('directory') or '').rstrip('/')
+    if directory and directory != '/config/data/' + name:
+        moved.append((name, directory))
+
+text = ('# Converted from webdav-config.yml by CloudyTIC80 on first start. That file is no longer\n'
+        '# used and can be deleted.\n#\n')
+text += open('/defaults/users.toml', encoding='utf-8').read().split('\n', 2)[2]
+text += '\n' + '\n'.join(blocks)
+
+# Never write a file that does not read back as exactly what was in the old one.
+got = tomllib.loads(text).get('users')
+want = [{'username': str(u['username']), 'password': str(u['password'])} for u in users]
+if got != want:
+    sys.exit('\nCloudyTIC80 cannot start: converting webdav-config.yml to users.toml did not '
+             'round-trip. Create /config/users.toml by hand.\n')
+
+with open('/config/users.toml.tmp', 'w', encoding='utf-8', newline='\n') as f:
+    f.write(text)
+os.replace('/config/users.toml.tmp', '/config/users.toml')
+print('Converted %d user(s) from /config/webdav-config.yml to /config/users.toml.' % len(users))
+for name, directory in moved:
+    print('WARNING: %s used the folder %s; carts now live in /config/data/%s. Move them '
+          'there if they are elsewhere.' % (name, directory, name), file=sys.stderr)
+PYEOF
+fi
+
+# First start: write a users file with no accounts in it, only the comments that explain
+# how to add them. The container then stops (below) until someone adds a user.
+if [[ ! -f /config/users.toml ]]; then
+    cp /defaults/users.toml /config/users.toml
+fi
+
+if [[ ! -f /config/tic80-options.json ]]; then
+    cp /defaults/tic80-options.json /config/tic80-options.json
+fi
+
+mkdir -p /config/data
+
+python3 - <<'PYEOF'
+import os
+import re
+import sys
+import tomllib
+
+def die(message):
+    sys.exit('\nCloudyTIC80 cannot start: /config/users.toml ' + message + '\n')
+
+try:
+    with open('/config/users.toml', 'rb') as f:
+        cfg = tomllib.load(f)
+except tomllib.TOMLDecodeError as e:
+    die('is not valid TOML: %s' % e)
+
+users = cfg.get('users')
+if not isinstance(users, list) or not users:
+    die('has no users. Add at least one (the file explains how), then restart the container.')
+
+# Compared without regard to case: on a case-insensitive disk (a Windows or macOS bind mount)
+# "Alice" and "alice" would be the same folder, and so two logins would share one set of carts.
+seen = set()
+for user in users:
+    username, password = user.get('username'), user.get('password')
+    if not isinstance(username, str) or not isinstance(password, str) or not password:
+        die('has a [[users]] entry without a text "username" and "password".')
+    # The name becomes a folder (/config/data/<username>) and a line of the htpasswd file, so
+    # it must be a plain name: no slashes, dots-only names, colons, or anything else odd.
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', username):
+        die('has an invalid username %r (letters, digits, "_", "." and "-" only, '
+            'not starting with "." or "-").' % username)
+    if username.casefold() in seen:
+        die('lists the username %r twice (names that differ only by upper/lower case count as '
+            'the same).' % username)
+    seen.add(username.casefold())
+    os.makedirs('/config/data/' + username, exist_ok=True)
+PYEOF
+
+chown -R abc:abc /config

@@ -1,0 +1,24 @@
+# CloudyTIC80 user accounts.
+#
+# Edit this file (mounted at /config/users.toml on the host) to add, remove, or change users,
+# then restart the container. The container REFUSES TO START while this file has no users.
+# Each user gets a private folder of carts, /config/data/<username>.
+#
+# To add a user, remove the "#" from the three lines of the template below and fill them in.
+# For more users, repeat the whole block: each one starts with its own [[users]] line.
+#
+# Usernames may contain letters, digits, "_", "." and "-" (not starting with "." or "-").
+#
+# Passwords may be plain text (fast setup and testing) or bcrypt-hashed (better security).
+# Either way keep this file's permissions private, and always run this container behind
+# HTTPS/TLS, since Basic Auth sends credentials on every request.
+#
+# To use a bcrypt hash, generate one and give it a "{bcrypt}" prefix. Use single quotes, so
+# the "$" signs are taken literally:
+#   docker run --rm httpd:2-alpine htpasswd -nbBC 10 "" 'mypassword' | cut -d: -f2
+#   password = '{bcrypt}$2y$10$....'
+# Plain and hashed users can be mixed freely in the same file.
+
+# [[users]]
+# username = "alice"
+# password = "changeme"

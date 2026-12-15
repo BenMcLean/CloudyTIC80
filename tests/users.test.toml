@@ -1,0 +1,8 @@
+# Throwaway accounts for the end-to-end tests. Never use these anywhere real.
+[[users]]
+username = "alice"
+password = "alicepw"
+
+[[users]]
+username = "bob"
+password = "bobpw"

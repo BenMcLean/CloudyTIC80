@@ -9,7 +9,7 @@ supported; each user only ever sees their own carts.
 TIC-80 itself is never forked. This works by serving the official, unmodified
 `tic80.js`/`tic80.wasm` build and TIC-80's own web page, with three small insertions made
 to that page at image build time (see below): a JS shim that hooks Emscripten's virtual
-filesystem calls TIC-80 already makes, and redirects them to a WebDAV server over HTTP.
+filesystem calls TIC-80 already makes, and redirects them to a WebDAV folder on the server.
 
 ## Why this exists
 
@@ -24,12 +24,9 @@ For a classroom setting, this provides a fast way for students to login and have
   prompted       │  ├─ /favicon.ico → static, auth_basic off       │
   immediately    │  ├─ /            → static: index.html,          │
   on page load,  │  │                 tic80.js/.wasm, shim.js      │
-  before TIC-80  │  └─ /dav/*       → proxy_pass → webdav:6065     │
-  even loads)    │      (Authorization header forwarded as-is)     │
-                 │                                                  │
-                 │ hacdias/webdav :6065                             │
-                 │  - Basic Auth (webdav-config.yml)                │
-                 │  - per-user directory scope /config/data/<u>     │
+  before TIC-80  │  └─ /dav/*       → WebDAV (nginx's dav and      │
+  even loads)    │                    dav-ext modules) on the      │
+                 │                    folder /config/data/<login>  │
                  └────────────────────────────────────────────────┘
 ```
 
@@ -65,7 +62,7 @@ For a classroom setting, this provides a fast way for students to login and have
   - Because these are synchronous requests, a slow connection makes the console pause
     during an operation rather than lose it.
 - **Option defaults.** TIC-80's own defaults are overridden when the page starts, from
-  `/config/tic80-options.json` (seeded on first start, next to `webdav-config.yml`; edit it
+  `/config/tic80-options.json` (seeded on first start, next to `users.toml`; edit it
   and reload the page, no restart needed):
 
   ```json
@@ -81,22 +78,17 @@ For a classroom setting, this provides a fast way for students to login and have
   [`src/studio/studio.h`](https://github.com/nesbox/TIC-80/blob/main/src/studio/studio.h)) A key you leave out keeps TIC-80's own default. If the file is
   deleted, built-in defaults (the ones above) apply; if it is not valid, the page shows a
   banner saying so. TIC-80 keeps options per browser, not per account.
-- **hacdias/webdav** is the actual storage backend: it validates Basic Auth and scopes
-  each user strictly to their own directory. This has been tested directly against
-  path-traversal attempts (`../`, URL-encoded `..%2f`, encoded slashes, etc.) — nginx
-  normalizes dot-segments in the URL before matching the `/dav/` location at all, and
-  even a path that survives normalization and reaches webdav is still resolved *within
-  the authenticated user's own scoped directory* by webdav itself, never outside it.
-  One user cannot read, list, or write another user's files under any tried
-  combination.
-- **nginx** serves the static TIC-80 assets and reverse-proxies `/dav/*` to webdav.
-  Because both share one origin, the browser's cached Basic Auth credentials are
-  forwarded automatically on every request — there's exactly one login prompt, even
-  though nginx and webdav each independently validate the same credentials.
-- **One credential source**: you only ever edit `/config/webdav-config.yml` (passwords
+- **nginx does it all.** It serves the static TIC-80 assets and the `/dav/` storage itself,
+  with its built-in WebDAV module (`PUT`, `DELETE`, `MKCOL`, `MOVE`) plus the
+  `nginx-mod-http-dav-ext` module for `PROPFIND`. There is no separate WebDAV program. The
+  `/dav/` location is an `alias` to `/config/data/$remote_user/`, so a request can only ever
+  resolve inside the folder of the user who logged in. Usernames are checked at startup to be
+  plain names, so a login can't be used to point somewhere else. nginx also rejects a `MOVE`
+  whose `Destination` climbs out with `..`.
+- **One credential source**: you only ever edit `/config/users.toml` (passwords
   plain text for easy setup, or `{bcrypt}`-hashed for better security; always run this
   behind HTTPS). An init
-  script regenerates nginx's htpasswd file from that same YAML on every container
+  script regenerates nginx's htpasswd file from that same file on every container
   start, so there's nothing to keep in sync by hand.
 - **linuxserver.io conventions**: built on `ghcr.io/linuxserver/baseimage-alpine`
   (s6-overlay init), so `PUID`/`PGID` control what host user/group owns everything
@@ -146,8 +138,7 @@ requests are logged unless you set `LOG_LEVEL=verbose`.
 client address (then HTTP 429). A correct login still works while an address is
 throttled. Behind a reverse proxy all users share the proxy's address unless you
 set up nginx's `real_ip` module, so the limit is then shared between them. The
-container also has a Docker health check that confirms both nginx and webdav are
-answering.
+container also has a Docker health check that confirms nginx is answering.
 
 **tic80.com traffic doesn't go through your server.** TIC-80's online features
 (SURF's cart browser, web export, the version check) are requested straight from
@@ -158,10 +149,11 @@ server only handles the page and the `/dav/` storage. TIC-80 itself has no way t
 upload a cart to the community site, so saving while inside that folder just fails
 with "cart saving error".
 
-That's it — no clone, no build. On first start, a default `config/webdav-config.yml`
-is seeded automatically with no users configured. With no users, nginx and webdav both
-deny every request — the site is fully locked out (safe, but unusable) until you
-**add at least one user**, see [Managing users](#managing-users) below.
+That's it — no clone, no build. On first start, a default `config/users.toml`
+is seeded automatically with no users in it, only comments explaining how to add them. The
+container **refuses to start** (and logs why) while the file has no users, so the first start
+always ends with that message: **add at least one user** and start it again, see
+[Managing users](#managing-users) below.
 
 Open `http://localhost:8080/` — once you've added a user, you'll be prompted for
 credentials immediately, before TIC-80 loads. Log in, and `save`/`load`/`files` in the
@@ -230,54 +222,61 @@ No CLI needed. A `docker-compose.yml` is included at the repo root — Portainer
 
    Leave any of these unset in Portainer's env-var form to keep the default.
 5. Click **Deploy the stack**. Once it's up, go to the container's **Volumes** or use
-   Portainer's built-in file browser/console to confirm `/config/webdav-config.yml` was
+   Portainer's built-in file browser/console to confirm `/config/users.toml` was
    seeded, then edit it there (or `docker cp` it out, edit, and copy back) to add at
-   least one user — with none configured, nobody (including you) can log in.
+   least one user — the container stops with an error until there is one.
 6. To update: **Pull and redeploy** / **Update the stack** — Portainer pulls the newer
    `latest` image (or re-clones and rebuilds, if you switched to `build: .`).
 
 ## Managing users
 
-Edit `config/webdav-config.yml` (created on first run from
-`root/defaults/webdav-config.yml`) directly on the host, then restart the container.
-It ships with no users configured — meaning nobody can log in at all — and a
-commented-out template showing the shape of an entry:
+Edit `config/users.toml` (created on first run from
+`root/defaults/users.toml`) directly on the host, then restart the container.
+It ships with no users, only comments — and the container stops with an error while the
+file has none. Each user is a `[[users]]` block:
 
-```yaml
-users:
-  - username: alice
-    password: changeme
-    directory: /config/data/alice
-    permissions: CRUD
-  - username: bob
-    password: changeme
-    directory: /config/data/bob
-    permissions: CRUD
+```toml
+[[users]]
+username = "alice"
+password = "changeme"
+
+[[users]]
+username = "bob"
+password = "changeme"
 ```
 
-- Add a user: uncomment the `users:` key and the template entry below it, then set a
-  unique `username`, a `password`, and a `directory` under `/config/data/<username>`.
-- Add another user: add another `- username: ...` entry under the same `users:` key
-  (it's a YAML list) — don't repeat the `users:` key itself.
-- Remove a user: delete their entry (their files under `/config/data/<username>` are
+- Add a user: remove the `#` from the template block in the seeded file, then set a
+  unique `username` (letters, digits, `_`, `.`, `-`) and a `password`. Their carts live in
+  `/config/data/<username>`, created at startup.
+- Add another user: add another `[[users]]` block.
+- Remove a user: delete their block (their files under `/config/data/<username>` are
   left in place — remove that folder yourself if you want it gone too).
+- Startup checks the file and stops with a message if it is not valid TOML, a user lacks a
+  username or password, a username is not a plain name, or a username appears twice.
 - Passwords can be **plain text** (the default — fast setup and testing, nothing to
   manage) or **bcrypt-hashed** (better security). Either way, keep this file's
   permissions private and always run behind HTTPS. To hash one, generate a bcrypt hash
-  and paste it in quoted, with a `{bcrypt}` prefix:
+  and give it a `{bcrypt}` prefix, in single quotes so the `$` signs are taken literally:
 
   ```bash
   docker run --rm httpd:2-alpine htpasswd -nbBC 10 "" 'mypassword' | cut -d: -f2
   ```
 
-  ```yaml
-  password: "{bcrypt}$2y$10$...."
+  ```toml
+  password = '{bcrypt}$2y$10$....'
   ```
 
-  The quotes are required (a bare `{` starts a YAML map). Plain and hashed users can be
-  mixed in the same file; no other configuration is involved.
-- Restart the container after any edit — an init script regenerates both webdav's own
-  auth and nginx's htpasswd from this one file on every start.
+  Plain and hashed users can be mixed in the same file; no other configuration is involved.
+- **Upgrading from the versions that used `webdav-config.yml`:** on first start, if there is
+  no `users.toml` but there is a `webdav-config.yml` with users in it, they are converted
+  into `users.toml` automatically (passwords, plain or `{bcrypt}`, are carried over as they
+  are). The old file is left alone and no longer used; delete it when you like. Every
+  other setting in it (`address`, `port`, `permissions`, `cors`) is gone, and each user's
+  folder is now always `/config/data/<username>` — if you had pointed a user's `directory`
+  somewhere else, the start-up log says so, and you need to move their carts. This
+  conversion is temporary and will be removed in a later release.
+- Restart the container after any edit — an init script regenerates nginx's htpasswd
+  from this one file on every start.
 
 ## Environment variables
 
@@ -285,31 +284,29 @@ Inherited from the `linuxserver/baseimage-alpine` base image:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PUID` | `911` | UID that files under `/config` (and the nginx/webdav processes) run as. Set to match your host user so bind-mounted files are owned by you, not root. |
+| `PUID` | `911` | UID that files under `/config` (and the nginx workers) run as. Set to match your host user so bind-mounted files are owned by you, not root. |
 | `PGID` | `911` | GID, same idea as `PUID`. |
 | `UMASK` | `022` | Default file-creation mask for files written inside the container. |
 | `TZ` | (unset) | Container timezone, e.g. `America/New_York` — affects log timestamps only. |
 
 CloudyTIC80 itself does not read any other environment variables — all app-level
-configuration (users, passwords, per-user folders) lives in
-`/config/webdav-config.yml`, not env vars, per the "static config file" design choice.
+configuration (users and passwords) lives in
+`/config/users.toml`, not env vars, per the "static config file" design choice.
 
 ## Volumes
 
 | Path | Purpose |
 |---|---|
-| `/config` | Everything persistent: `webdav-config.yml` (hand-edited user list), the regenerated `htpasswd`, and `data/<username>/` per-user cart storage. Mount this to a host directory or named volume — without it, all carts and users reset on container recreation. |
+| `/config` | Everything persistent: `users.toml` (hand-edited user list), the regenerated `htpasswd`, and `data/<username>/` per-user cart storage. Mount this to a host directory or named volume — without it, all carts and users reset on container recreation. |
 
 ## Ports
 
-| Port | Purpose |
-|---|---|
-| `80` | HTTP. The only exposed port — webdav listens on `127.0.0.1:6065` internally and is never reachable directly, only through nginx's `/dav/` proxy. |
+The container listens only on port `80` (HTTP); WebDAV is served by nginx itself under `/dav/`.
 
 ## Pinned versions
 
 The TIC-80 revision to build is the `TIC80_VERSION` build arg in the Dockerfile. The Emscripten
-SDK, the WebDAV server image and the linuxserver.io Alpine base image are pinned in the
+SDK and the linuxserver.io Alpine base image are pinned in the
 Dockerfile's `FROM` lines instead, so Dependabot can propose updates to them. To build a
 different TIC-80 revision:
 
@@ -321,13 +318,13 @@ docker build --build-arg TIC80_VERSION=<some-other-revision> -t cloudytic80 .
 
 ```
 CloudyTIC80/
-├── Dockerfile                # multi-stage: tic80-builder → webdav-extract → final
+├── Dockerfile                # multi-stage: tic80-builder → final
 ├── web/
 │   └── webdav-shim.js        # FS.mount/FS.syncfs interception + WebDAV sync
 └── root/                     # copied to image root
-    ├── defaults/webdav-config.yml   # seeded to /config on first run
+    ├── defaults/users.toml          # seeded to /config on first run
     └── etc/
-        ├── nginx/                   # whole-site Basic Auth + /dav/ proxy config
+        ├── nginx/                   # whole-site Basic Auth + /dav/ WebDAV config
         └── s6-overlay/
             ├── s6-rc.d/              # service/init definitions (see below)
             └── scripts/              # actual bash logic the oneshot "up" files chain into

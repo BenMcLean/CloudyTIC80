@@ -18,7 +18,7 @@ updates:
       test-deps:
         patterns: ["*"]
 
-  # The literal FROM lines in the Dockerfile (emsdk, webdav, linuxserver Alpine base).
+  # The literal FROM lines in the Dockerfile (emsdk, linuxserver Alpine base).
   - package-ecosystem: docker
     directory: /
     schedule:

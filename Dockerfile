@@ -2,7 +2,7 @@
 
 # Pinned upstream versions. Bump these deliberately, never track a floating branch.
 #
-# The image pins (emscripten/emsdk, hacdias/webdav, the linuxserver Alpine base) are literal
+# The image pins (emscripten/emsdk, the linuxserver Alpine base) are literal
 # FROM lines further down, not ARGs, so Dependabot can see them and propose bumps. Only
 # TIC80_VERSION stays here: it is a git ref, not an image (see the check-tic80-release workflow).
 #
@@ -26,7 +26,7 @@ ARG TIC80_VERSION=v1.4.1
 # own html job, which likewise only ever builds on ubuntu-latest/amd64), which
 # has no arm64 equivalent and can't be installed under arm64 emulation.
 # ---------------------------------------------------------------------------
-FROM --platform=linux/amd64 emscripten/emsdk:7.0.3 AS tic80-builder
+FROM --platform=linux/amd64 emscripten/emsdk:7.0.5 AS tic80-builder
 ARG TIC80_VERSION
 
 RUN apt-get update && \
@@ -92,18 +92,17 @@ RUN release="$(sed -n 's/^#define TIC_VERSION_IS_RELEASE[[:space:]]*\([01]\).*/\
     cat build/cloudytic80-config.js
 
 # ---------------------------------------------------------------------------
-# Stage: extract the hacdias/webdav static binary.
-# ---------------------------------------------------------------------------
-FROM hacdias/webdav:v5.18.0 AS webdav-extract
-
-# ---------------------------------------------------------------------------
 # Final image
 # ---------------------------------------------------------------------------
 FROM ghcr.io/linuxserver/baseimage-alpine:3.21-6689918e-ls38
 
-RUN apk add --no-cache nginx openssl python3 py3-yaml
+# TEMPORARY: py3-yaml exists ONLY for the one-time migration of an old webdav-config.yml to
+# users.toml (the "Upgrading from the hacdias/webdav versions" block in
+# root/etc/s6-overlay/scripts/init-users). Nothing else uses YAML. After a few releases,
+# remove the package here together with that block, and the "Upgrading" note in the README.
+# nginx-mod-http-dav-ext adds PROPFIND to nginx's built-in WebDAV (PUT/DELETE/MKCOL/MOVE).
+RUN apk add --no-cache nginx nginx-mod-http-dav-ext openssl python3 py3-yaml
 
-COPY --from=webdav-extract /bin/webdav /usr/local/bin/webdav
 COPY --from=tic80-builder /src/build/bin/tic80.js /app/www/tic80.js
 COPY --from=tic80-builder /src/build/bin/tic80.wasm /app/www/tic80.wasm
 COPY --from=tic80-builder /src/build/cloudytic80-config.js /app/www/config.js
@@ -176,11 +175,11 @@ COPY web/ /app/www/
 COPY root/ /
 
 RUN mkdir -p /app/www /run/nginx && \
-    chmod +x /usr/local/bin/webdav /usr/local/bin/healthcheck && \
+    chmod +x /usr/local/bin/healthcheck && \
     find /etc/s6-overlay/s6-rc.d \( -name run -o -name up \) -exec chmod +x {} \; && \
     chmod +x /etc/s6-overlay/scripts/*
 
-# Make a failed init (unreadable webdav-config.yml, ...) stop the
+# Make a failed init (unreadable users.toml, ...) stop the
 # container instead of leaving it half-running.
 ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2
 

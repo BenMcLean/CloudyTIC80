@@ -62,7 +62,7 @@ jobs:
       - name: Start the container with test accounts
         run: |
           mkdir -p "$RUNNER_TEMP/cfg"
-          cp tests/webdav-config.test.yml "$RUNNER_TEMP/cfg/webdav-config.yml"
+          cp tests/users.test.toml "$RUNNER_TEMP/cfg/users.toml"
           docker run -d --name ct80test -p 8080:80 -v "$RUNNER_TEMP/cfg:/config" cloudytic80:test
           for i in $(seq 1 60); do
             status=$(docker inspect -f '{{.State.Health.Status}}' ct80test)

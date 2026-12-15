@@ -12,7 +12,7 @@ From the repository root:
 
 ```sh
 docker build -t cloudytic80:test .
-mkdir -p cfg && cp tests/webdav-config.test.yml cfg/webdav-config.yml
+mkdir -p cfg && cp tests/users.test.toml cfg/users.toml
 docker run -d --name ct80test -p 8080:80 -v "$PWD/cfg:/config" cloudytic80:test
 cd tests && npm ci && npx playwright install --with-deps chromium && npx playwright test
 docker rm -f ct80test

@@ -172,6 +172,8 @@ var CloudyTIC80Shim = (function () {
     try { pathname = new URL(hrefEl.textContent, location.origin).pathname; }
     catch (e) { pathname = hrefEl.textContent; }
     pathname = decodeURIComponent(pathname.replace(/\/+$/, ''));
+    // nginx reports hrefs as the full request path (/dav/...); everything here is relative to it.
+    if (pathname === DAV_PREFIX || pathname.indexOf(DAV_PREFIX + '/') === 0) pathname = pathname.slice(DAV_PREFIX.length);
     var modEl = respEl.getElementsByTagNameNS('DAV:', 'getlastmodified')[0];
     var lenEl = respEl.getElementsByTagNameNS('DAV:', 'getcontentlength')[0];
     return {
@@ -219,8 +221,8 @@ var CloudyTIC80Shim = (function () {
     }
     var out = Object.create(null);
     entries.forEach(function (entry) {
-      // webdav's hrefs are relative to ITS namespace (nginx strips the /dav/ prefix before
-      // proxying), so the folder's own entry is the one equal to relPath itself.
+      // parseEntry has already removed the /dav prefix, so the folder's own entry is the
+      // one equal to relPath itself.
       if (entry.pathname === selfPath || !entry.name) return;
       out[entry.name] = entry;
     });
@@ -477,7 +479,7 @@ var CloudyTIC80Shim = (function () {
           if (!entry.dir) throw new FS.ErrnoError(ENOTDIR);
           // WebDAV's DELETE removes a folder with everything in it; rmdir must not.
           if (Object.keys(listServer(rel) || {}).length) throw new FS.ErrnoError(ENOTEMPTY);
-          dav('DELETE', rel);
+          dav('DELETE', rel + '/');   // nginx refuses to delete a folder without the slash
         });
         quietly(function () { removeMirror(FS, p); });
         return;
@@ -491,7 +493,7 @@ var CloudyTIC80Shim = (function () {
         var rel = toRelPath(p);
         guarded(FS, 'write', 'creating folder ' + rel, function () {
           try {
-            dav('MKCOL', rel);
+            dav('MKCOL', rel + '/');   // nginx refuses to make a folder without the slash
           } catch (e) {
             if (e.status === 405) throw new FS.ErrnoError(EEXIST);
             if (e.status === 409) throw new FS.ErrnoError(ENOENT);
@@ -512,8 +514,11 @@ var CloudyTIC80Shim = (function () {
             new Error('not supported'));
         }
         guarded(FS, 'write', 'renaming ' + toRelPath(from), function () {
-          if (!statServer(toRelPath(from))) throw new FS.ErrnoError(ENOENT);
-          dav('MOVE', toRelPath(from), { destination: toRelPath(to) });
+          var entry = statServer(toRelPath(from));
+          if (!entry) throw new FS.ErrnoError(ENOENT);
+          // nginx wants a folder named with a trailing slash on both ends of a MOVE.
+          var slash = entry.dir ? '/' : '';
+          dav('MOVE', toRelPath(from) + slash, { destination: toRelPath(to) + slash });
         });
         guarded(FS, 'read', 'reading back ' + toRelPath(to), function () {
           quietly(function () { removeMirror(FS, from); });

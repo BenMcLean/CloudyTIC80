@@ -255,6 +255,117 @@ test.describe('server and browser stay in step', () => {
   });
 });
 
+test.describe('folders', () => {
+  const stamp = () => Date.now().toString(36);
+  const hrefs = (body) => [...body.matchAll(/<D:href>([^<]*)<\/D:href>/g)].map((m) => m[1]);
+
+  test('over HTTP: make, fill, list, rename and delete a folder, and keep it private', async ({ baseURL }) => {
+    const alice = await api(baseURL, ALICE);
+    const bob = await api(baseURL, BOB);
+    const a = 'dir' + stamp(), b = 'moved' + stamp();
+
+    expect((await alice.fetch('/dav/' + a + '/', { method: 'MKCOL' })).status()).toBe(201);
+    // making it again is refused, as WebDAV says
+    expect((await alice.fetch('/dav/' + a + '/', { method: 'MKCOL' })).status()).toBe(405);
+    expect((await alice.put('/dav/' + a + '/one.tic', { data: Buffer.from('1') })).status()).toBeLessThan(300);
+
+    const top = await listDav(alice);
+    expect(hrefs(top.body)).toContain('/dav/' + a + '/');
+    const inside = await listDav(alice, '/dav/' + a + '/');
+    expect(hrefs(inside.body)).toContain('/dav/' + a + '/one.tic');
+    expect(inside.body).toContain('<D:collection/>');   // the folder itself reports as one
+
+    // Bob sees neither the folder nor what is in it.
+    expect((await listDav(bob)).body).not.toContain(a);
+    expect((await bob.get('/dav/' + a + '/one.tic')).status()).toBe(404);
+
+    // A folder is renamed with a trailing slash at both ends, and its contents go with it.
+    expect((await alice.fetch('/dav/' + a + '/', { method: 'MOVE',
+      headers: { Destination: baseURL + '/dav/' + b + '/' } })).status()).toBeLessThan(300);
+    expect((await alice.get('/dav/' + b + '/one.tic')).status()).toBe(200);
+    expect((await alice.get('/dav/' + a + '/one.tic')).status()).toBe(404);
+
+    // A MOVE cannot carry a file out of the user's own folder.
+    const out = await alice.fetch('/dav/' + b + '/one.tic', { method: 'MOVE',
+      headers: { Destination: baseURL + '/dav/../bob/one.tic' } });
+    expect(out.status()).toBeGreaterThanOrEqual(400);
+    expect((await bob.get('/dav/one.tic')).status()).toBe(404);
+
+    expect((await alice.fetch('/dav/' + b + '/', { method: 'DELETE' })).status()).toBeLessThan(300);
+    expect((await alice.get('/dav/' + b + '/one.tic')).status()).toBe(404);
+    expect(hrefs((await listDav(alice)).body)).not.toContain('/dav/' + b + '/');
+  });
+
+  test('in the console: mkdir, save into it, rename it, and rmdir only when empty', async ({ browser, baseURL }) => {
+    const a = 'cdir' + stamp(), b = 'cmoved' + stamp();
+    const alice = await api(baseURL, ALICE);
+    const { context, page } = await startPlayer(browser, ALICE);
+    await boot(page);
+
+    const fs = (fn, ...args) => page.evaluate(([src, args]) => {
+      const FS = window.Module.FS, root = CloudyTIC80Shim.mountDir();
+      try { return { ok: true, value: new Function('FS', 'root', 'args', src)(FS, root, args) }; }
+      catch (e) { return { ok: false, error: String(e.errno || e.message || e) }; }
+    }, [fn, args]);
+    const ls = async (sub = '') => (await fs("return FS.readdir(root + args[0]).filter(n => n !== '.' && n !== '..')", sub)).value;
+
+    // mkdir reaches the server...
+    expect((await fs('FS.mkdir(root + "/" + args[0])', a)).ok).toBe(true);
+    expect(hrefs((await listDav(alice)).body)).toContain('/dav/' + a + '/');
+    // ...and making it twice fails like it would on a real disk.
+    expect((await fs('FS.mkdir(root + "/" + args[0])', a)).ok).toBe(false);
+
+    // a file written inside it lands on the server, inside the folder
+    expect((await fs('FS.writeFile(root + "/" + args[0] + "/in.tic", "inside")', a)).ok).toBe(true);
+    await expect.poll(async () => (await alice.get('/dav/' + a + '/in.tic')).status()).toBe(200);
+    expect(await ls('/' + a)).toContain('in.tic');
+
+    // rmdir refuses a folder that still has something in it, and nothing is deleted
+    expect((await fs('FS.rmdir(root + "/" + args[0])', a)).ok).toBe(false);
+    expect((await alice.get('/dav/' + a + '/in.tic')).status()).toBe(200);
+
+    // renaming the folder moves it and its contents
+    expect((await fs('FS.rename(root + "/" + args[0], root + "/" + args[1])', a, b)).ok).toBe(true);
+    expect(await ls()).toContain(b);
+    expect(await ls()).not.toContain(a);
+    expect((await alice.get('/dav/' + b + '/in.tic')).status()).toBe(200);
+    expect((await alice.get('/dav/' + a + '/in.tic')).status()).toBe(404);
+
+    // empty it, then rmdir works
+    expect((await fs('FS.unlink(root + "/" + args[0] + "/in.tic")', b)).ok).toBe(true);
+    expect((await fs('FS.rmdir(root + "/" + args[0])', b)).ok).toBe(true);
+    expect(await ls()).not.toContain(b);
+    expect(hrefs((await listDav(alice)).body)).not.toContain('/dav/' + b + '/');
+    await context.close();
+  });
+});
+
+test.describe('what the server will and will not do with uploads', () => {
+  test('an uploaded web page is served as plain data, never as a page', async ({ baseURL }) => {
+    const alice = await api(baseURL, ALICE);
+    const name = 'page' + Date.now().toString(36);
+    for (const ext of ['.html', '.svg', '.js']) {
+      expect((await alice.put('/dav/' + name + ext, { data: Buffer.from('<script>1</script>') })).status()).toBeLessThan(300);
+      const got = await alice.get('/dav/' + name + ext);
+      expect(got.status()).toBe(200);
+      expect(got.headers()['content-type']).toBe('application/octet-stream');
+      expect(got.headers()['x-content-type-options']).toBe('nosniff');
+      await alice.delete('/dav/' + name + ext);
+    }
+  });
+
+  test('COPY is not offered: it does nothing, even inside the user\'s own folder', async ({ baseURL }) => {
+    const alice = await api(baseURL, ALICE);
+    const name = 'cp' + Date.now().toString(36);
+    await alice.put('/dav/' + name + '.tic', { data: Buffer.from('x') });
+    const res = await alice.fetch('/dav/' + name + '.tic', { method: 'COPY',
+      headers: { Destination: baseURL + '/dav/' + name + '-copy.tic' } });
+    expect(res.status()).toBeGreaterThanOrEqual(400);
+    expect((await alice.get('/dav/' + name + '-copy.tic')).status()).toBe(404);
+    await alice.delete('/dav/' + name + '.tic');
+  });
+});
+
 test.describe('option defaults', () => {
   test('crt is off by default, and the editor is forced to tabs, 4 wide', async ({ browser }) => {
     const { context, page } = await startPlayer(browser, ALICE);
